@@ -1,0 +1,6 @@
+{
+  "name": "হাবিজুল মেন্টর",
+  "description": "হাবিজুল মেন্টর — কৃষি শ্রমিক হাজিরা, গেরস্ত হিসাব, ব্যক্তিগত খরচ এবং এআই কৃষি পরামর্শের অফলাইন-রেডি মোবাইল অ্যাপ।",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -4,7 +4,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Edit3,
+  Eye,
+  EyeOff,
   Plus,
   Trash2,
   UserCheck,
@@ -33,6 +34,7 @@ import {
   toBnDigits,
 } from '../utils/format';
 import {ConfirmDialog} from './ConfirmDialog';
+import {RowActionMenu} from './RowActionMenu';
 
 interface WorkTabProps {
   state: AppState;
@@ -61,6 +63,10 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
   const [subMode, setSubMode] = useState<'attendance' | 'bills'>('attendance');
   const [showWorkerManager, setShowWorkerManager] = useState(false);
 
+  // Hidden items visibility toggles
+  const [showHiddenWorkers, setShowHiddenWorkers] = useState(false);
+  const [showHiddenGrihosthos, setShowHiddenGrihosthos] = useState(false);
+
   // Worker form modal state
   const [workerFormOpen, setWorkerFormOpen] = useState(false);
   const [editingWorker, setEditingWorker] = useState<Worker | null>(null);
@@ -68,8 +74,9 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
   const [wPhone, setWPhone] = useState('');
   const [wRate, setWRate] = useState('700');
 
-  // Quick Grihostho inline modal
+  // Quick Grihostho add/edit modal
   const [grihosthoModalOpen, setGrihosthoModalOpen] = useState(false);
+  const [editingGrihostho, setEditingGrihostho] = useState<Grihostho | null>(null);
   const [gName, setGName] = useState('');
   const [gPhone, setGPhone] = useState('');
   const [gVillage, setGVillage] = useState('');
@@ -121,12 +128,50 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
     onConfirm: () => {},
   });
 
+  const visibleGrihosthos = useMemo(
+    () => state.grihosthos.filter((g) => !g.hidden),
+    [state.grihosthos]
+  );
+
+  const hiddenGrihosthoCount = useMemo(
+    () => state.grihosthos.filter((g) => g.hidden).length,
+    [state.grihosthos]
+  );
+
+  const visibleWorkers = useMemo(
+    () => state.workers.filter((w) => !w.hidden),
+    [state.workers]
+  );
+
+  const hiddenWorkerCount = useMemo(
+    () => state.workers.filter((w) => w.hidden).length,
+    [state.workers]
+  );
+
+  const displayedWorkerDues = useMemo(
+    () => (showHiddenWorkers ? summary.workerDues : summary.workerDues.filter((w) => !w.worker.hidden)),
+    [showHiddenWorkers, summary.workerDues]
+  );
+
+  const displayedGrihosthoLedgers = useMemo(
+    () =>
+      showHiddenGrihosthos
+        ? summary.grihosthoLedgers
+        : summary.grihosthoLedgers.filter((l) => !l.grihostho.hidden),
+    [showHiddenGrihosthos, summary.grihosthoLedgers]
+  );
+
   const activeGrihosthoId = useMemo(() => {
-    if (selectedGrihosthoId && state.grihosthos.some((g) => g.id === selectedGrihosthoId)) {
+    if (selectedGrihosthoId && visibleGrihosthos.some((g) => g.id === selectedGrihosthoId)) {
       return selectedGrihosthoId;
     }
-    return state.grihosthos[0]?.id ?? '';
-  }, [selectedGrihosthoId, state.grihosthos]);
+    return visibleGrihosthos[0]?.id ?? '';
+  }, [selectedGrihosthoId, visibleGrihosthos]);
+
+  const activeGrihosthoObj = useMemo(
+    () => visibleGrihosthos.find((g) => g.id === activeGrihosthoId) ?? null,
+    [visibleGrihosthos, activeGrihosthoId]
+  );
 
   const grihosthoLookup = useMemo(() => {
     const map = new Map<string, Grihostho>();
@@ -173,6 +218,14 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
             ? {...w, name, phone: wPhone.trim() || undefined, defaultWage: Math.round(rate)}
             : w
         ),
+        workLogs: prev.workLogs.map((log) => ({
+          ...log,
+          entries: log.entries.map((entry) =>
+            entry.workerId === editingWorker.id
+              ? {...entry, workerNameSnapshot: name}
+              : entry
+          ),
+        })),
       }));
     } else {
       const newWorker: Worker = {
@@ -181,6 +234,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
         phone: wPhone.trim() || undefined,
         defaultWage: Math.round(rate),
         active: true,
+        hidden: false,
         createdAt: new Date().toISOString(),
       };
       onUpdateState((prev) => ({
@@ -189,6 +243,25 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
       }));
     }
     setWorkerFormOpen(false);
+  };
+
+  const toggleHideWorker = (worker: Worker) => {
+    const nextHidden = !worker.hidden;
+    onUpdateState((prev) => ({
+      ...prev,
+      workers: prev.workers.map((w) =>
+        w.id === worker.id ? {...w, hidden: nextHidden} : w
+      ),
+    }));
+    if (nextHidden) {
+      setSelections((prev) => {
+        if (!prev[worker.id]?.selected) return prev;
+        return {
+          ...prev,
+          [worker.id]: {...prev[worker.id], selected: false},
+        };
+      });
+    }
   };
 
   const requestDeleteWorker = (worker: Worker) => {
@@ -210,27 +283,93 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
     });
   };
 
-  // Grihostho quick add
+  // Grihostho CRUD (add, edit, hide, delete)
+  const openAddGrihostho = () => {
+    setEditingGrihostho(null);
+    setGName('');
+    setGPhone('');
+    setGVillage('');
+    setGrihosthoModalOpen(true);
+  };
+
+  const openEditGrihostho = (grihostho: Grihostho) => {
+    setEditingGrihostho(grihostho);
+    setGName(grihostho.name);
+    setGPhone(grihostho.phone ?? '');
+    setGVillage(grihostho.village ?? '');
+    setGrihosthoModalOpen(true);
+  };
+
   const saveGrihostho = (e: React.FormEvent) => {
     e.preventDefault();
     const name = gName.trim();
     if (!name) return;
-    const newGrihostho: Grihostho = {
-      id: generateId('grh'),
-      name,
-      phone: gPhone.trim() || undefined,
-      village: gVillage.trim() || undefined,
-      createdAt: new Date().toISOString(),
-    };
-    onUpdateState((prev) => ({
-      ...prev,
-      grihosthos: [newGrihostho, ...prev.grihosthos],
-    }));
-    setSelectedGrihosthoId(newGrihostho.id);
+
+    if (editingGrihostho) {
+      onUpdateState((prev) => ({
+        ...prev,
+        grihosthos: prev.grihosthos.map((g) =>
+          g.id === editingGrihostho.id
+            ? {
+                ...g,
+                name,
+                phone: gPhone.trim() || undefined,
+                village: gVillage.trim() || undefined,
+              }
+            : g
+        ),
+      }));
+    } else {
+      const newGrihostho: Grihostho = {
+        id: generateId('grh'),
+        name,
+        phone: gPhone.trim() || undefined,
+        village: gVillage.trim() || undefined,
+        hidden: false,
+        createdAt: new Date().toISOString(),
+      };
+      onUpdateState((prev) => ({
+        ...prev,
+        grihosthos: [newGrihostho, ...prev.grihosthos],
+      }));
+      setSelectedGrihosthoId(newGrihostho.id);
+    }
+
+    setEditingGrihostho(null);
     setGName('');
     setGPhone('');
     setGVillage('');
     setGrihosthoModalOpen(false);
+  };
+
+  const toggleHideGrihostho = (grihostho: Grihostho) => {
+    const nextHidden = !grihostho.hidden;
+    onUpdateState((prev) => ({
+      ...prev,
+      grihosthos: prev.grihosthos.map((g) =>
+        g.id === grihostho.id ? {...g, hidden: nextHidden} : g
+      ),
+    }));
+    if (nextHidden && expandedBillGrihosthoId === grihostho.id) {
+      setExpandedBillGrihosthoId(null);
+    }
+  };
+
+  const requestDeleteGrihostho = (grihostho: Grihostho) => {
+    setConfirmState({
+      open: true,
+      title: 'গেরস্ত মুছে ফেলবেন?',
+      description: `"${grihostho.name}" কে গেরস্ত তালিকা থেকে মুছে ফেলা হবে।`,
+      onConfirm: () => {
+        onUpdateState((prev) => ({
+          ...prev,
+          grihosthos: prev.grihosthos.filter((g) => g.id !== grihostho.id),
+        }));
+        if (selectedGrihosthoId === grihostho.id) setSelectedGrihosthoId('');
+        if (expandedBillGrihosthoId === grihostho.id) setExpandedBillGrihosthoId(null);
+        setConfirmState((s) => ({...s, open: false}));
+      },
+    });
   };
 
   // Attendance worker selection helpers
@@ -621,7 +760,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
 
           <button
             type="button"
-            onClick={() => setGrihosthoModalOpen(true)}
+            onClick={openAddGrihostho}
             className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-emerald-700/30 bg-emerald-50 px-3 py-2.5 text-sm font-bold text-emerald-900 hover:bg-emerald-100 active:scale-[0.99] transition-all"
           >
             <Plus className="w-4 h-4 shrink-0 text-emerald-700" />
@@ -634,7 +773,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
             className="col-span-2 sm:col-span-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
           >
             <Users className="w-4 h-4 text-emerald-700" />
-            <span>কর্মী তালিকা ({toBnDigits(state.workers.length)})</span>
+            <span>কর্মী তালিকা ({toBnDigits(visibleWorkers.length)})</span>
           </button>
         </div>
       </section>
@@ -687,20 +826,48 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
             </button>
           </div>
 
-          {state.workers.length === 0 ? (
+          {hiddenWorkerCount > 0 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowHiddenWorkers((v) => !v)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 transition-colors"
+              >
+                {showHiddenWorkers ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {showHiddenWorkers
+                    ? 'লুকানো কর্মী লুকান'
+                    : `লুকানো কর্মী দেখুন (${toBnDigits(hiddenWorkerCount)})`}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {displayedWorkerDues.length === 0 ? (
             <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-5 text-center">
-              <p className="text-sm text-slate-600">এখনো কোনো কর্মী যোগ করা হয়নি।</p>
+              <p className="text-sm text-slate-600">
+                {state.workers.length === 0
+                  ? 'এখনো কোনো কর্মী যোগ করা হয়নি।'
+                  : 'সব কর্মী হাইড করা আছে।'}
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {summary.workerDues.map(({worker, due, daysWorked}) => (
+              {displayedWorkerDues.map(({worker, due, daysWorked}) => (
                 <div
                   key={worker.id}
-                  className="py-2.5 flex items-center justify-between gap-3"
+                  className={`py-2.5 flex items-center justify-between gap-2 ${
+                    worker.hidden ? 'opacity-60' : ''
+                  }`}
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 truncate">
                       {worker.name}
+                      {worker.hidden ? ' (হাইড)' : ''}
                     </p>
                     <p className="text-xs text-slate-500 tabular-nums">
                       রেট {formatBDT(worker.defaultWage)}
@@ -709,24 +876,13 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
                       {due > 0 ? ` · পাবে ${formatBDT(due)}` : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEditWorker(worker)}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"
-                      aria-label="সম্পাদনা"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => requestDeleteWorker(worker)}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50"
-                      aria-label="মুছে ফেলুন"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  <RowActionMenu
+                    isHidden={worker.hidden}
+                    ariaLabel={`${worker.name} অপশন`}
+                    onToggleHide={() => toggleHideWorker(worker)}
+                    onEdit={() => openEditWorker(worker)}
+                    onDelete={() => requestDeleteWorker(worker)}
+                  />
                 </div>
               ))}
             </div>
@@ -785,26 +941,35 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   গেরস্ত (জমির মালিক)
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <select
                     value={activeGrihosthoId}
                     onChange={(e) => setSelectedGrihosthoId(e.target.value)}
                     className="flex-1 min-w-0 min-h-[46px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   >
-                    {state.grihosthos.length === 0 ? (
+                    {visibleGrihosthos.length === 0 ? (
                       <option value="">প্রথমে গেরস্ত যোগ করুন</option>
                     ) : (
-                      state.grihosthos.map((g) => (
+                      visibleGrihosthos.map((g) => (
                         <option key={g.id} value={g.id}>
                           {g.name} {g.village ? `(${g.village})` : ''}
                         </option>
                       ))
                     )}
                   </select>
+                  {activeGrihosthoObj && (
+                    <RowActionMenu
+                      isHidden={activeGrihosthoObj.hidden}
+                      ariaLabel={`${activeGrihosthoObj.name} অপশন`}
+                      onToggleHide={() => toggleHideGrihostho(activeGrihosthoObj)}
+                      onEdit={() => openEditGrihostho(activeGrihosthoObj)}
+                      onDelete={() => requestDeleteGrihostho(activeGrihosthoObj)}
+                    />
+                  )}
                   <button
                     type="button"
-                    onClick={() => setGrihosthoModalOpen(true)}
-                    className="min-h-[46px] inline-flex items-center gap-1 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                    onClick={openAddGrihostho}
+                    className="min-h-[46px] inline-flex items-center gap-1 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-4 h-4" />
                     <span>গেরস্ত</span>
@@ -858,36 +1023,55 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
                 </button>
               </div>
 
-              {state.workers.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-5 text-center">
+              {visibleWorkers.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-5 text-center space-y-2.5">
                   <p className="text-sm text-slate-600">
-                    হাজিরা নেওয়ার জন্য অন্তত একজন কর্মী যোগ করুন।
+                    {state.workers.length === 0
+                      ? 'হাজিরা নেওয়ার জন্য অন্তত একজন কর্মী যোগ করুন।'
+                      : 'সব কর্মী হাইড করা আছে।'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={openAddWorker}
-                    className="mt-3 min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>+ নতুন কর্মী যোগ করুন</span>
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={openAddWorker}
+                      className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>+ নতুন কর্মী যোগ করুন</span>
+                    </button>
+                    {hiddenWorkerCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowWorkerManager(true);
+                          setShowHiddenWorkers(true);
+                        }}
+                        className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        <Eye className="w-4 h-4" />
+                        <span>লুকানো কর্মী দেখুন ({toBnDigits(hiddenWorkerCount)})</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                  {state.workers.map((worker) => {
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                  {visibleWorkers.map((worker, idx) => {
                     const draft = getWorkerDraft(worker);
+                    const isFirst = idx === 0;
+                    const isLast = idx === visibleWorkers.length - 1;
                     return (
                       <div
                         key={worker.id}
                         className={`p-3 transition-colors ${
                           draft.selected ? 'bg-emerald-50/50' : 'bg-white'
-                        }`}
+                        } ${isFirst ? 'rounded-t-xl' : ''} ${isLast ? 'rounded-b-xl' : ''}`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <button
                             type="button"
                             onClick={() => toggleWorkerSelected(worker)}
-                            className="flex items-center gap-3 min-h-[44px] flex-1 text-left"
+                            className="flex items-center gap-3 min-h-[44px] flex-1 min-w-0 text-left"
                           >
                             <span
                               className={`w-6 h-6 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
@@ -908,11 +1092,20 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
                             </div>
                           </button>
 
-                          {draft.selected && (
-                            <span className="text-sm font-bold text-emerald-800 tabular-nums shrink-0">
-                              {formatBDT(draft.wage)}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {draft.selected && (
+                              <span className="text-sm font-bold text-emerald-800 tabular-nums">
+                                {formatBDT(draft.wage)}
+                              </span>
+                            )}
+                            <RowActionMenu
+                              isHidden={worker.hidden}
+                              ariaLabel={`${worker.name} অপশন`}
+                              onToggleHide={() => toggleHideWorker(worker)}
+                              onEdit={() => openEditWorker(worker)}
+                              onDelete={() => requestDeleteWorker(worker)}
+                            />
+                          </div>
                         </div>
 
                         {draft.selected && (
@@ -1175,22 +1368,46 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
       ) : (
         /* Grihostho-Grouped Worker Bills Sub-Tab (গেরস্ত অনুযায়ী কর্মচারীদের বিল) */
         <section className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-3">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              গেরস্ত অনুযায়ী কর্মচারীদের বিল
-            </h2>
-            <p className="text-xs text-slate-500">
-              যেকোনো গেরস্তে ক্লিক করলে সেখানে কে কে কাজ করেছে তা দেখতে ও আলাদাভাবে বিল পরিশোধ
-              করতে পারবেন
-            </p>
-          </div>
-
-          {summary.grihosthoLedgers.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-6 text-center space-y-3">
-              <p className="text-sm text-slate-600">এখনো কোনো গেরস্ত যোগ করা হয়নি।</p>
+          <div className="flex items-start justify-between gap-2 flex-wrap">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                গেরস্ত অনুযায়ী কর্মচারীদের বিল
+              </h2>
+              <p className="text-xs text-slate-500">
+                যেকোনো গেরস্তে ক্লিক করলে সেখানে কে কে কাজ করেছে তা দেখতে ও আলাদাভাবে বিল পরিশোধ
+                করতে পারবেন
+              </p>
+            </div>
+            {hiddenGrihosthoCount > 0 && (
               <button
                 type="button"
-                onClick={() => setGrihosthoModalOpen(true)}
+                onClick={() => setShowHiddenGrihosthos((v) => !v)}
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 transition-colors shrink-0"
+              >
+                {showHiddenGrihosthos ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {showHiddenGrihosthos
+                    ? 'লুকানো গেরস্ত লুকান'
+                    : `লুকানো গেরস্ত দেখুন (${toBnDigits(hiddenGrihosthoCount)})`}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {displayedGrihosthoLedgers.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-6 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                {state.grihosthos.length === 0
+                  ? 'এখনো কোনো গেরস্ত যোগ করা হয়নি।'
+                  : 'সব গেরস্ত হাইড করা আছে।'}
+              </p>
+              <button
+                type="button"
+                onClick={openAddGrihostho}
                 className="min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-800"
               >
                 <Plus className="w-4 h-4" />
@@ -1199,56 +1416,70 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
-              {summary.grihosthoLedgers.map((ledger) => {
+              {displayedGrihosthoLedgers.map((ledger) => {
                 const isExpanded = expandedBillGrihosthoId === ledger.grihostho.id;
                 const gWorkerPayments = state.workerPayments.filter(
                   (p) => p.grihosthoId === ledger.grihostho.id
                 );
 
                 return (
-                  <div key={ledger.grihostho.id} className="py-3.5">
-                    {/* Grihostho Header Row: Left = Name, Right = 3 metrics (Total, Paid, Workers Count) */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedBillGrihosthoId(isExpanded ? null : ledger.grihostho.id)
-                      }
-                      className="w-full flex items-center justify-between gap-3 text-left min-h-[52px]"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-base font-bold text-slate-900 truncate">
-                          {ledger.grihostho.name}
-                        </p>
-                        <p className="text-xs text-slate-500 truncate tabular-nums">
-                          {ledger.grihostho.village ? `${ledger.grihostho.village} · ` : ''}
-                          {ledger.totalWorkerDue > 0
-                            ? `কর্মী বাকি ${formatBDT(ledger.totalWorkerDue)}`
-                            : ledger.totalWorkerWages > 0
-                            ? 'কর্মী বিল পরিশোধিত'
-                            : 'কাজ শুরু হয়নি'}
-                        </p>
-                      </div>
-
-                      {/* Right Side: Total Money, Total Paid, Worker Count */}
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <div className="text-right space-y-0.5 tabular-nums">
-                          <p className="text-xs font-bold text-slate-900">
-                            টোটাল {formatBDT(ledger.totalWorkerWages)}
+                  <div
+                    key={ledger.grihostho.id}
+                    className={`py-3.5 ${ledger.grihostho.hidden ? 'opacity-70' : ''}`}
+                  >
+                    {/* Grihostho Header Row: Left = Name, Right = 3 metrics + Chevron + 3-dot Menu */}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedBillGrihosthoId(isExpanded ? null : ledger.grihostho.id)
+                        }
+                        className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left min-h-[52px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-base font-bold text-slate-900 truncate">
+                            {ledger.grihostho.name}
+                            {ledger.grihostho.hidden ? ' (হাইড)' : ''}
                           </p>
-                          <p className="text-xs font-semibold text-emerald-700">
-                            পরিশোধ {formatBDT(ledger.totalWorkerPaid)}
-                          </p>
-                          <p className="text-[11px] font-medium text-slate-600">
-                            লোক: {toBnDigits(ledger.workerCount)} জন
+                          <p className="text-xs text-slate-500 truncate tabular-nums">
+                            {ledger.grihostho.village ? `${ledger.grihostho.village} · ` : ''}
+                            {ledger.totalWorkerDue > 0
+                              ? `কর্মী বাকি ${formatBDT(ledger.totalWorkerDue)}`
+                              : ledger.totalWorkerWages > 0
+                              ? 'কর্মী বিল পরিশোধিত'
+                              : 'কাজ শুরু হয়নি'}
                           </p>
                         </div>
-                        {isExpanded ? (
-                          <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                      </div>
-                    </button>
+
+                        {/* Right Side: Total Money, Total Paid, Worker Count */}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right space-y-0.5 tabular-nums">
+                            <p className="text-xs font-bold text-slate-900">
+                              টোটাল {formatBDT(ledger.totalWorkerWages)}
+                            </p>
+                            <p className="text-xs font-semibold text-emerald-700">
+                              পরিশোধ {formatBDT(ledger.totalWorkerPaid)}
+                            </p>
+                            <p className="text-[11px] font-medium text-slate-600">
+                              লোক: {toBnDigits(ledger.workerCount)} জন
+                            </p>
+                          </div>
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+
+                      <RowActionMenu
+                        isHidden={ledger.grihostho.hidden}
+                        ariaLabel={`${ledger.grihostho.name} অপশন`}
+                        onToggleHide={() => toggleHideGrihostho(ledger.grihostho)}
+                        onEdit={() => openEditGrihostho(ledger.grihostho)}
+                        onDelete={() => requestDeleteGrihostho(ledger.grihostho)}
+                      />
+                    </div>
 
                     {/* Expanded View: List of workers who worked for THIS Grihostho + Pay buttons */}
                     {isExpanded && (
@@ -1279,48 +1510,65 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
                           </p>
                         ) : (
                           <div className="divide-y divide-slate-200/80">
-                            {ledger.workers.map((wItem) => (
-                              <div
-                                key={wItem.workerId}
-                                className="py-2.5 flex items-center justify-between gap-3"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-sm font-bold text-slate-900 truncate">
-                                    {wItem.workerName}
-                                  </p>
-                                  <p className="text-xs text-slate-600 tabular-nums">
-                                    {toBnDigits(wItem.daysWorked)} দিন · মোট{' '}
-                                    {formatBDT(wItem.totalWage)} · দিয়েছি{' '}
-                                    {formatBDT(wItem.totalPaid)}
-                                  </p>
-                                  <p
-                                    className={`text-xs font-bold tabular-nums mt-0.5 ${
-                                      wItem.due > 0 ? 'text-rose-700' : 'text-emerald-700'
-                                    }`}
-                                  >
-                                    {wItem.due > 0
-                                      ? `পাবে: ${formatBDT(wItem.due)}`
-                                      : 'পরিশোধিত'}
-                                  </p>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openBillPayModal(
-                                      ledger.grihostho.id,
-                                      ledger.grihostho.name,
-                                      wItem.workerId,
-                                      wItem.workerName,
-                                      wItem.due
-                                    )
-                                  }
-                                  className="min-h-[42px] rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                            {ledger.workers.map((wItem) => {
+                              const workerObj = state.workers.find((w) => w.id === wItem.workerId);
+                              return (
+                                <div
+                                  key={wItem.workerId}
+                                  className={`py-2.5 flex items-center justify-between gap-2 ${
+                                    workerObj?.hidden ? 'opacity-65' : ''
+                                  }`}
                                 >
-                                  {wItem.due > 0 ? 'বিল দিন' : 'অগ্রিম দিন'}
-                                </button>
-                              </div>
-                            ))}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-sm font-bold text-slate-900 truncate">
+                                      {wItem.workerName}
+                                      {workerObj?.hidden ? ' (হাইড)' : ''}
+                                    </p>
+                                    <p className="text-xs text-slate-600 tabular-nums">
+                                      {toBnDigits(wItem.daysWorked)} দিন · মোট{' '}
+                                      {formatBDT(wItem.totalWage)} · দিয়েছি{' '}
+                                      {formatBDT(wItem.totalPaid)}
+                                    </p>
+                                    <p
+                                      className={`text-xs font-bold tabular-nums mt-0.5 ${
+                                        wItem.due > 0 ? 'text-rose-700' : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {wItem.due > 0
+                                        ? `পাবে: ${formatBDT(wItem.due)}`
+                                        : 'পরিশোধিত'}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openBillPayModal(
+                                          ledger.grihostho.id,
+                                          ledger.grihostho.name,
+                                          wItem.workerId,
+                                          wItem.workerName,
+                                          wItem.due
+                                        )
+                                      }
+                                      className="min-h-[42px] rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                                    >
+                                      {wItem.due > 0 ? 'বিল দিন' : 'অগ্রিম দিন'}
+                                    </button>
+                                    {workerObj && (
+                                      <RowActionMenu
+                                        isHidden={workerObj.hidden}
+                                        ariaLabel={`${workerObj.name} অপশন`}
+                                        onToggleHide={() => toggleHideWorker(workerObj)}
+                                        onEdit={() => openEditWorker(workerObj)}
+                                        onDelete={() => requestDeleteWorker(workerObj)}
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -1601,7 +1849,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
         </div>
       )}
 
-      {/* Quick Add Grihostho Modal */}
+      {/* Add / Edit Grihostho Modal */}
       {grihosthoModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-xs p-0 sm:p-4">
           <form
@@ -1609,10 +1857,15 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
             className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white p-6 shadow-xl border border-slate-200 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">নতুন গেরস্ত (জমির মালিক)</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                {editingGrihostho ? 'গেরস্তের তথ্য পরিবর্তন' : 'নতুন গেরস্ত (জমির মালিক)'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setGrihosthoModalOpen(false)}
+                onClick={() => {
+                  setGrihosthoModalOpen(false);
+                  setEditingGrihostho(null);
+                }}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />
@@ -1662,7 +1915,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
               type="submit"
               className="w-full min-h-[50px] rounded-xl bg-emerald-700 py-3 text-sm font-bold text-white hover:bg-emerald-800"
             >
-              গেরস্ত যোগ করুন
+              {editingGrihostho ? 'পরিবর্তন সংরক্ষণ করুন' : 'গেরস্ত যোগ করুন'}
             </button>
           </form>
         </div>

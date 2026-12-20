@@ -9,6 +9,7 @@ export interface Worker {
   phone?: string;
   defaultWage: number;
   active: boolean;
+  hidden?: boolean;
   createdAt: string;
 }
 
@@ -17,6 +18,7 @@ export interface Grihostho {
   name: string;
   phone?: string;
   village?: string;
+  hidden?: boolean;
   createdAt: string;
 }
 

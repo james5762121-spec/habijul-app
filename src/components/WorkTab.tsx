@@ -1,12 +1,16 @@
 import React, {useMemo, useState} from 'react';
 import {
   Banknote,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
+  Minus,
+  Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   UserCheck,
   UserPlus,
@@ -17,6 +21,7 @@ import {
   AppState,
   AttendanceType,
   Grihostho,
+  GrihosthoBooking,
   GrihosthoPayment,
   PaymentStatus,
   Worker,
@@ -28,7 +33,10 @@ import {ComputedAccountSummary, getWorkLogBillTotal} from '../store/storage';
 import {
   formatBDT,
   formatBnDate,
+  formatBnDateWithDay,
   generateId,
+  getBnWeekday,
+  getOffsetISO,
   getTodayISO,
   getYesterdayISO,
   toBnDigits,
@@ -92,6 +100,22 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
   const [customBillAmount, setCustomBillAmount] = useState('');
   const [selections, setSelections] = useState<Record<string, DraftWorkerSelection>>({});
   const [formFeedback, setFormFeedback] = useState<string | null>(null);
+
+  // Collapsible dropdown toggles on first page for clean mobile UI
+  const [showWorkerDropdown, setShowWorkerDropdown] = useState(false);
+  const [showBookingsDropdown, setShowBookingsDropdown] = useState(false);
+
+  // Advance Grihostho worker booking form state
+  const [editingBookingId, setEditingBookingId] = useState<string | null>(null);
+  const [bookingDate, setBookingDate] = useState(getOffsetISO(2));
+  const [bookingGrihosthoId, setBookingGrihosthoId] = useState<string>(
+    state.grihosthos[0]?.id ?? ''
+  );
+  const [bookingWorkersNeeded, setBookingWorkersNeeded] = useState('10');
+  const [bookingWorkType, setBookingWorkType] = useState('');
+  const [bookingNote, setBookingNote] = useState('');
+  const [bookingFeedback, setBookingFeedback] = useState<string | null>(null);
+  const [showDoneBookings, setShowDoneBookings] = useState(false);
 
   // Grihostho-grouped Worker Bill expansion & payment modal
   const [expandedBillGrihosthoId, setExpandedBillGrihosthoId] = useState<string | null>(null);
@@ -172,6 +196,36 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
     () => visibleGrihosthos.find((g) => g.id === activeGrihosthoId) ?? null,
     [visibleGrihosthos, activeGrihosthoId]
   );
+
+  const activeBookingGrihosthoId = useMemo(() => {
+    if (bookingGrihosthoId && visibleGrihosthos.some((g) => g.id === bookingGrihosthoId)) {
+      return bookingGrihosthoId;
+    }
+    return visibleGrihosthos[0]?.id ?? '';
+  }, [bookingGrihosthoId, visibleGrihosthos]);
+
+  const sortedBookings = useMemo(
+    () =>
+      [...state.bookings].sort((a, b) => {
+        const aDone = a.status === 'done' ? 1 : 0;
+        const bDone = b.status === 'done' ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        return a.date.localeCompare(b.date);
+      }),
+    [state.bookings]
+  );
+
+  const scheduledBookings = useMemo(
+    () => sortedBookings.filter((b) => b.status !== 'done'),
+    [sortedBookings]
+  );
+
+  const doneBookingsCount = useMemo(
+    () => state.bookings.filter((b) => b.status === 'done').length,
+    [state.bookings]
+  );
+
+  const nextUpcomingBooking = scheduledBookings[0] ?? null;
 
   const grihosthoLookup = useMemo(() => {
     const map = new Map<string, Grihostho>();
@@ -366,10 +420,136 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
           grihosthos: prev.grihosthos.filter((g) => g.id !== grihostho.id),
         }));
         if (selectedGrihosthoId === grihostho.id) setSelectedGrihosthoId('');
+        if (bookingGrihosthoId === grihostho.id) setBookingGrihosthoId('');
         if (expandedBillGrihosthoId === grihostho.id) setExpandedBillGrihosthoId(null);
         setConfirmState((s) => ({...s, open: false}));
       },
     });
+  };
+
+  // Advance Grihostho Booking CRUD
+  const resetBookingForm = () => {
+    setEditingBookingId(null);
+    setBookingDate(getOffsetISO(2));
+    setBookingWorkersNeeded('10');
+    setBookingWorkType('');
+    setBookingNote('');
+  };
+
+  const handleSaveBooking = () => {
+    if (!activeBookingGrihosthoId) {
+      setBookingFeedback('আগে একজন গেরস্ত যোগ বা নির্বাচন করুন।');
+      setTimeout(() => setBookingFeedback(null), 3000);
+      return;
+    }
+    const count = Math.max(1, Math.round(Number(bookingWorkersNeeded) || 0));
+    if (!bookingDate || count <= 0) {
+      setBookingFeedback('সঠিক তারিখ ও কতজন লোক লাগবে তা লিখুন।');
+      setTimeout(() => setBookingFeedback(null), 3000);
+      return;
+    }
+
+    if (editingBookingId) {
+      onUpdateState((prev) => ({
+        ...prev,
+        bookings: prev.bookings
+          .map((b) =>
+            b.id === editingBookingId
+              ? {
+                  ...b,
+                  grihosthoId: activeBookingGrihosthoId,
+                  date: bookingDate,
+                  workersNeeded: count,
+                  workType: bookingWorkType.trim() || undefined,
+                  note: bookingNote.trim() || undefined,
+                }
+              : b
+          )
+          .sort((a, b) => a.date.localeCompare(b.date)),
+      }));
+      setBookingFeedback('বুকিং আপডেট হয়েছে।');
+    } else {
+      const newBooking: GrihosthoBooking = {
+        id: generateId('bkg'),
+        grihosthoId: activeBookingGrihosthoId,
+        date: bookingDate,
+        workersNeeded: count,
+        workType: bookingWorkType.trim() || undefined,
+        note: bookingNote.trim() || undefined,
+        status: 'scheduled',
+        createdAt: new Date().toISOString(),
+      };
+      onUpdateState((prev) => ({
+        ...prev,
+        bookings: [...prev.bookings, newBooking].sort((a, b) => a.date.localeCompare(b.date)),
+      }));
+      setBookingFeedback('আগাম বুকিং সফলভাবে সংরক্ষিত হয়েছে।');
+    }
+
+    resetBookingForm();
+    setTimeout(() => setBookingFeedback(null), 3000);
+  };
+
+  const startEditBooking = (booking: GrihosthoBooking) => {
+    setEditingBookingId(booking.id);
+    setBookingDate(booking.date);
+    setBookingGrihosthoId(booking.grihosthoId);
+    setBookingWorkersNeeded(String(booking.workersNeeded));
+    setBookingWorkType(booking.workType ?? '');
+    setBookingNote(booking.note ?? '');
+    setShowBookingsDropdown(true);
+  };
+
+  const toggleBookingStatus = (booking: GrihosthoBooking) => {
+    const nextStatus = booking.status === 'done' ? 'scheduled' : 'done';
+    onUpdateState((prev) => ({
+      ...prev,
+      bookings: prev.bookings.map((b) =>
+        b.id === booking.id ? {...b, status: nextStatus} : b
+      ),
+    }));
+  };
+
+  const applyBookingToAttendance = (booking: GrihosthoBooking) => {
+    setLogDate(booking.date);
+    setSelectedGrihosthoId(booking.grihosthoId);
+    if (booking.workType) setWorkType(booking.workType);
+    if (booking.note) setLogNote(booking.note);
+    setShowWorkerDropdown(true);
+    setShowBookingsDropdown(false);
+    setFormFeedback(
+      `${formatBnDateWithDay(booking.date)} — ${toBnDigits(booking.workersNeeded)} জন লোকের বুকিং হাজিরায় আনা হয়েছে।`
+    );
+    setTimeout(() => setFormFeedback(null), 4000);
+  };
+
+  const requestDeleteBooking = (booking: GrihosthoBooking) => {
+    const gLabel = grihosthoLookup.get(booking.grihosthoId)?.name ?? 'গেরস্ত';
+    setConfirmState({
+      open: true,
+      title: 'বুকিং মুছে ফেলবেন?',
+      description: `${gLabel}-এর ${formatBnDateWithDay(booking.date)} তারিখের ${toBnDigits(
+        booking.workersNeeded
+      )} জন লোকের বুকিংটি মুছে ফেলা হবে।`,
+      onConfirm: () => {
+        onUpdateState((prev) => ({
+          ...prev,
+          bookings: prev.bookings.filter((b) => b.id !== booking.id),
+        }));
+        if (editingBookingId === booking.id) resetBookingForm();
+        setConfirmState((s) => ({...s, open: false}));
+      },
+    });
+  };
+
+  const clearAttendanceDraft = () => {
+    setSelections({});
+    setWorkType('');
+    setLogNote('');
+    setCustomBillEnabled(false);
+    setCustomBillAmount('');
+    setFormFeedback('নির্বাচিত কর্মী ও খসড়া আনসেট করা হয়েছে।');
+    setTimeout(() => setFormFeedback(null), 2500);
   };
 
   // Attendance worker selection helpers
@@ -892,14 +1072,350 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
 
       {subMode === 'attendance' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left Column: Daily Attendance & Karbar Log Form */}
-          <form
-            onSubmit={saveWorkLog}
-            className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
+          {/* Left Column: Upcoming Booking Dropdown + Daily Attendance Form */}
+          <div className="lg:col-span-7 space-y-4">
+            {/* Collapsible Upcoming Grihostho Worker Bookings Dropdown */}
+            <section className="rounded-2xl bg-white border border-slate-200 overflow-visible">
+              <button
+                type="button"
+                onClick={() => setShowBookingsDropdown((v) => !v)}
+                className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-left rounded-2xl hover:bg-slate-50 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                    <CalendarClock className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 truncate">
+                      আগামী কাজের বুকিং ({toBnDigits(scheduledBookings.length)} টি)
+                    </p>
+                    <p className="text-xs text-slate-500 truncate tabular-nums">
+                      {nextUpcomingBooking
+                        ? `পরেরটি: ${
+                            grihosthoLookup.get(nextUpcomingBooking.grihosthoId)?.name ?? 'গেরস্ত'
+                          } · ${formatBnDateWithDay(nextUpcomingBooking.date)} · ${toBnDigits(
+                            nextUpcomingBooking.workersNeeded
+                          )} জন`
+                        : 'কোন গেরস্তের কবে, কি বারে ও কতজন লোক লাগবে আগে থেকেই ঠিক করুন'}
+                    </p>
+                  </div>
+                </div>
+                {showBookingsDropdown ? (
+                  <ChevronUp className="w-5 h-5 text-slate-400 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-5 h-5 text-slate-400 shrink-0" />
+                )}
+              </button>
+
+              {showBookingsDropdown && (
+                <div className="px-4 pb-4 pt-3 border-t border-slate-100 space-y-4">
+                  {/* Booking Form */}
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-800">
+                        {editingBookingId ? 'বুকিং পরিবর্তন করুন' : 'নতুন আগাম বুকিং যোগ করুন'}
+                      </p>
+                      {(editingBookingId || bookingWorkType || bookingNote) && (
+                        <button
+                          type="button"
+                          onClick={resetBookingForm}
+                          className="min-h-[32px] inline-flex items-center gap-1 rounded-lg px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>রিসেট</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Quick relative date buttons */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        {label: 'আজ', offset: 0},
+                        {label: 'আগামীকাল', offset: 1},
+                        {label: '২ দিন পর', offset: 2},
+                        {label: '৩ দিন পর', offset: 3},
+                      ].map((opt) => {
+                        const targetISO = getOffsetISO(opt.offset);
+                        const isActive = bookingDate === targetISO;
+                        return (
+                          <button
+                            key={opt.offset}
+                            type="button"
+                            onClick={() => setBookingDate(targetISO)}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                              isActive
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          তারিখ ও বার
+                        </label>
+                        <input
+                          type="date"
+                          value={bookingDate}
+                          onChange={(e) => setBookingDate(e.target.value)}
+                          className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        />
+                        {bookingDate && (
+                          <p className="mt-1 text-xs font-semibold text-emerald-800">
+                            বার: {getBnWeekday(bookingDate)} · {formatBnDate(bookingDate)}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          গেরস্ত নির্বাচন করুন
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={activeBookingGrihosthoId}
+                            onChange={(e) => setBookingGrihosthoId(e.target.value)}
+                            className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          >
+                            {visibleGrihosthos.length === 0 ? (
+                              <option value="">প্রথমে গেরস্ত যোগ করুন</option>
+                            ) : (
+                              visibleGrihosthos.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name} {g.village ? `(${g.village})` : ''}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={openAddGrihostho}
+                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-emerald-700 text-white hover:bg-emerald-800 shrink-0"
+                            aria-label="নতুন গেরস্ত যোগ করুন"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Needed workers count stepper + quick picks */}
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        কতজন লোক লাগবে
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBookingWorkersNeeded((v) =>
+                                String(Math.max(1, (Number(v) || 1) - 1))
+                              )
+                            }
+                            className="min-h-[44px] min-w-[42px] flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                            aria-label="একজন কমান"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <input
+                            type="number"
+                            min={1}
+                            value={bookingWorkersNeeded}
+                            onChange={(e) => setBookingWorkersNeeded(e.target.value)}
+                            className="w-16 min-h-[44px] text-center text-sm font-bold text-slate-900 tabular-nums focus:outline-none"
+                            aria-label="কতজন লোক লাগবে"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBookingWorkersNeeded((v) => String((Number(v) || 0) + 1))
+                            }
+                            className="min-h-[44px] min-w-[42px] flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                            aria-label="একজন বাড়ান"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[2, 5, 10, 15].map((num) => (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => setBookingWorkersNeeded(String(num))}
+                              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
+                                Number(bookingWorkersNeeded) === num
+                                  ? 'bg-slate-900 text-white'
+                                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {toBnDigits(num)} জন
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        value={bookingWorkType}
+                        onChange={(e) => setBookingWorkType(e.target.value)}
+                        placeholder="কাজের ধরন (ঐচ্ছিক, যেমন: ধান কাটা)"
+                        className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                      <input
+                        type="text"
+                        value={bookingNote}
+                        onChange={(e) => setBookingNote(e.target.value)}
+                        placeholder="নোট (ঐচ্ছিক)"
+                        className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                    </div>
+
+                    {bookingFeedback && (
+                      <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                        {bookingFeedback}
+                      </p>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleSaveBooking}
+                      className="w-full min-h-[46px] rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 active:scale-[0.99] transition-all"
+                    >
+                      {editingBookingId ? 'বুকিং আপডেট করুন' : 'আগাম বুকিং সেভ করুন'}
+                    </button>
+                  </div>
+
+                  {/* Bookings List */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-700">
+                        নির্ধারিত বুকিং তালিকা ({toBnDigits(scheduledBookings.length)} টি)
+                      </p>
+                      {doneBookingsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowDoneBookings((v) => !v)}
+                          className="min-h-[32px] rounded-lg bg-slate-100 px-2.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                        >
+                          {showDoneBookings
+                            ? 'সম্পন্নগুলো লুকান'
+                            : `সম্পন্ন দেখুন (${toBnDigits(doneBookingsCount)})`}
+                        </button>
+                      )}
+                    </div>
+
+                    {sortedBookings.filter((b) => showDoneBookings || b.status !== 'done')
+                      .length === 0 ? (
+                      <p className="text-xs text-slate-500 py-3 text-center">
+                        এখনো কোনো আগাম বুকিং সেট করা হয়নি।
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
+                        {sortedBookings
+                          .filter((b) => showDoneBookings || b.status !== 'done')
+                          .map((b) => {
+                            const gNameText =
+                              grihosthoLookup.get(b.grihosthoId)?.name ?? 'অজানা গেরস্ত';
+                            const isDone = b.status === 'done';
+                            return (
+                              <div
+                                key={b.id}
+                                className={`p-3 space-y-2 ${isDone ? 'opacity-65 bg-slate-50' : ''}`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p
+                                      className={`text-sm font-bold text-slate-900 truncate ${
+                                        isDone ? 'line-through' : ''
+                                      }`}
+                                    >
+                                      {gNameText}
+                                      {b.workType ? ` · ${b.workType}` : ''}
+                                    </p>
+                                    <p className="text-xs text-slate-600 tabular-nums mt-0.5">
+                                      {formatBnDateWithDay(b.date)}
+                                    </p>
+                                    {b.note && (
+                                      <p className="text-[11px] text-slate-500 mt-0.5">
+                                        নোট: {b.note}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <span className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-lg px-2.5 py-1 whitespace-nowrap shrink-0 tabular-nums">
+                                    {toBnDigits(b.workersNeeded)} জন লাগবে
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {!isDone && (
+                                    <button
+                                      type="button"
+                                      onClick={() => applyBookingToAttendance(b)}
+                                      className="min-h-[36px] rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                                    >
+                                      হাজিরায় আনুন
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleBookingStatus(b)}
+                                    className="min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    {isDone ? 'আনসেট করুন' : 'সম্পন্ন'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditBooking(b)}
+                                    className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>এডিট</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => requestDeleteBooking(b)}
+                                    className="min-h-[36px] inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>মুছুন</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Daily Attendance & Karbar Log Form */}
+            <form
+              onSubmit={saveWorkLog}
+              className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4"
+            >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="text-base font-bold text-slate-900">দৈনিক হাজিরা ও কারবার</h2>
               <div className="flex items-center gap-1">
+                {(draftTotals.count > 0 || workType || logNote || customBillEnabled) && (
+                  <button
+                    type="button"
+                    onClick={clearAttendanceDraft}
+                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>আনসেট</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setLogDate(getTodayISO())}
@@ -1007,60 +1523,102 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
               </div>
             </div>
 
-            {/* Worker Checklist with Auto-Rate */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <label className="text-xs font-medium text-slate-600">
-                  আজ যারা কাজ করেছেন (চেক করুন)
-                </label>
+            {/* Collapsible Worker Checklist Dropdown with Auto-Rate */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowWorkerDropdown((v) => !v)}
+                  className="flex-1 min-w-0 min-h-[52px] flex items-center justify-between gap-2 rounded-xl border border-emerald-700/25 bg-emerald-50/70 px-3.5 py-2.5 text-left hover:bg-emerald-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Users className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-emerald-950 truncate">
+                        কর্মী নির্বাচন করুন ({toBnDigits(draftTotals.count)}/
+                        {toBnDigits(visibleWorkers.length)} জন)
+                      </p>
+                      <p className="text-[11px] text-emerald-800/80 truncate tabular-nums">
+                        {draftTotals.count > 0
+                          ? `নির্বাচিত মজুরি মোট ${formatBDT(draftTotals.totalWage)}`
+                          : 'ট্যাপ করলে সব কর্মীর নাম দেখা যাবে'}
+                      </p>
+                    </div>
+                  </div>
+                  {showWorkerDropdown ? (
+                    <ChevronUp className="w-4 h-4 text-emerald-700 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-emerald-700 shrink-0" />
+                  )}
+                </button>
+
                 <button
                   type="button"
                   onClick={openAddWorker}
-                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-700/30 px-3.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors shrink-0"
+                  className="min-h-[52px] inline-flex items-center gap-1 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 transition-colors shrink-0 whitespace-nowrap"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>+ কর্মী যোগ করুন</span>
+                  <span>কর্মী যোগ</span>
                 </button>
               </div>
 
-              {visibleWorkers.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-5 text-center space-y-2.5">
-                  <p className="text-sm text-slate-600">
-                    {state.workers.length === 0
-                      ? 'হাজিরা নেওয়ার জন্য অন্তত একজন কর্মী যোগ করুন।'
-                      : 'সব কর্মী হাইড করা আছে।'}
+              {draftTotals.count > 0 && (
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <p className="text-xs text-slate-600 truncate">
+                    নির্বাচিত:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {selectedEntriesList.map((i) => i.worker.name).join(', ')}
+                    </span>
                   </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={openAddWorker}
-                      className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>+ নতুন কর্মী যোগ করুন</span>
-                    </button>
-                    {hiddenWorkerCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelections({})}
+                    className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 whitespace-nowrap shrink-0"
+                  >
+                    আনচেক করুন
+                  </button>
+                </div>
+              )}
+
+              {showWorkerDropdown &&
+                (visibleWorkers.length === 0 ? (
+                  <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-5 text-center space-y-2.5">
+                    <p className="text-sm text-slate-600">
+                      {state.workers.length === 0
+                        ? 'হাজিরা নেওয়ার জন্য অন্তত একজন কর্মী যোগ করুন।'
+                        : 'সব কর্মী হাইড করা আছে।'}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowWorkerManager(true);
-                          setShowHiddenWorkers(true);
-                        }}
-                        className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        onClick={openAddWorker}
+                        className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
                       >
-                        <Eye className="w-4 h-4" />
-                        <span>লুকানো কর্মী দেখুন ({toBnDigits(hiddenWorkerCount)})</span>
+                        <UserPlus className="w-4 h-4" />
+                        <span>+ নতুন কর্মী যোগ করুন</span>
                       </button>
-                    )}
+                      {hiddenWorkerCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowWorkerManager(true);
+                            setShowHiddenWorkers(true);
+                          }}
+                          className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          <Eye className="w-4 h-4" />
+                          <span>লুকানো কর্মী দেখুন ({toBnDigits(hiddenWorkerCount)})</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
-                  {visibleWorkers.map((worker, idx) => {
-                    const draft = getWorkerDraft(worker);
-                    const isFirst = idx === 0;
-                    const isLast = idx === visibleWorkers.length - 1;
-                    return (
+                ) : (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-visible">
+                    {visibleWorkers.map((worker, idx) => {
+                      const draft = getWorkerDraft(worker);
+                      const isFirst = idx === 0;
+                      const isLast = idx === visibleWorkers.length - 1;
+                      return (
                       <div
                         key={worker.id}
                         className={`p-3 transition-colors ${
@@ -1207,8 +1765,8 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
                       </div>
                     );
                   })}
-                </div>
-              )}
+                  </div>
+                ))}
             </div>
 
             {draftTotals.count > 0 && (
@@ -1270,7 +1828,8 @@ export const WorkTab: React.FC<WorkTabProps> = ({state, summary, onUpdateState})
             >
               হাজিরা ও কারবার সংরক্ষণ করুন
             </button>
-          </form>
+            </form>
+          </div>
 
           {/* Right Column: Recent Work Logs */}
           <section className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-3">

@@ -1,17 +1,20 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Camera,
+  CopyPlus,
+  History,
   Image as ImageIcon,
   Loader2,
+  MessageSquarePlus,
   Mic,
   MicOff,
   Send,
   Trash2,
   X,
 } from 'lucide-react';
-import {AppState, ChatMessage} from '../types';
-import {buildAIContextSummary} from '../store/storage';
-import {formatBnTime, generateId, toBnDigits} from '../utils/format';
+import {AppState, ChatMessage, ChatSession} from '../types';
+import {buildAIContextSummary, createChatTitleFromMessages} from '../store/storage';
+import {formatBnDate, formatBnTime, generateId, toBnDigits} from '../utils/format';
 
 interface AiTabProps {
   state: AppState;
@@ -98,15 +101,31 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [showHistoryPanel, setShowHistoryPanel] = useState(false);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
+  const sortedSessions = useMemo(
+    () => [...state.chatSessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [state.chatSessions]
+  );
+
+  const activeSession = useMemo(
+    () => state.chatSessions.find((s) => s.id === state.activeChatSessionId) ?? null,
+    [state.chatSessions, state.activeChatSessionId]
+  );
+
+  const activeMessages = useMemo(
+    () => (activeSession ? activeSession.messages : []),
+    [activeSession]
+  );
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({behavior: 'smooth'});
-  }, [state.chatHistory.length, isLoading]);
+  }, [activeMessages.length, isLoading, state.activeChatSessionId]);
 
   useEffect(() => {
     return () => {
@@ -188,6 +207,64 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
     }
   };
 
+  const startNewChat = () => {
+    setErrorBanner(null);
+    setPendingImage(null);
+    setShowHistoryPanel(false);
+    onUpdateState((prev) => ({
+      ...prev,
+      activeChatSessionId: '',
+      chatHistory: [],
+    }));
+  };
+
+  const openChatSession = (sessionId: string) => {
+    setErrorBanner(null);
+    setShowHistoryPanel(false);
+    onUpdateState((prev) => {
+      const target = prev.chatSessions.find((s) => s.id === sessionId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        activeChatSessionId: target.id,
+        chatHistory: target.messages,
+      };
+    });
+  };
+
+  const branchChatFromSession = (session: ChatSession) => {
+    const nowIso = new Date().toISOString();
+    const clonedSession: ChatSession = {
+      id: generateId('chat'),
+      title: `${session.title} (নতুন কপি)`,
+      messages: session.messages.map((m) => ({...m})),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setErrorBanner(null);
+    setShowHistoryPanel(false);
+    onUpdateState((prev) => ({
+      ...prev,
+      chatSessions: [clonedSession, ...prev.chatSessions],
+      activeChatSessionId: clonedSession.id,
+      chatHistory: clonedSession.messages,
+    }));
+  };
+
+  const deleteChatSession = (sessionId: string) => {
+    onUpdateState((prev) => {
+      const remaining = prev.chatSessions.filter((s) => s.id !== sessionId);
+      const deletingActive = prev.activeChatSessionId === sessionId;
+      const nextActive = deletingActive ? remaining[0] : prev.chatSessions.find((s) => s.id === prev.activeChatSessionId);
+      return {
+        ...prev,
+        chatSessions: remaining,
+        activeChatSessionId: deletingActive ? '' : nextActive?.id ?? '',
+        chatHistory: deletingActive ? [] : nextActive?.messages ?? [],
+      };
+    });
+  };
+
   const sendMessage = async (overrideText?: string) => {
     const textToSend = (overrideText ?? inputText).trim();
     const imageToSend = pendingImage;
@@ -201,19 +278,58 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
     }
 
     setErrorBanner(null);
+    setShowHistoryPanel(false);
 
+    const nowIso = new Date().toISOString();
     const userMsg: ChatMessage = {
       id: generateId('msg'),
       role: 'user',
       text: textToSend || 'ফসলের ছবিটি দেখে রোগ ও করণীয় বলুন।',
       imagePreview: imageToSend?.dataUrl,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
     };
 
-    onUpdateState((prev) => ({
-      ...prev,
-      chatHistory: [...prev.chatHistory, userMsg],
-    }));
+    const existingSession = activeSession;
+    const targetSessionId = existingSession ? existingSession.id : generateId('chat');
+    const priorHistory = existingSession ? existingSession.messages : [];
+
+    onUpdateState((prev) => {
+      const found = prev.chatSessions.find((s) => s.id === targetSessionId);
+      let nextSessions: ChatSession[];
+      let updatedMessages: ChatMessage[];
+      if (found) {
+        updatedMessages = [...found.messages, userMsg];
+        nextSessions = prev.chatSessions.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                title:
+                  s.title === 'নতুন চ্যাট'
+                    ? createChatTitleFromMessages(updatedMessages)
+                    : s.title,
+                messages: updatedMessages,
+                updatedAt: nowIso,
+              }
+            : s
+        );
+      } else {
+        updatedMessages = [userMsg];
+        const newSession: ChatSession = {
+          id: targetSessionId,
+          title: createChatTitleFromMessages(updatedMessages),
+          messages: updatedMessages,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        nextSessions = [newSession, ...prev.chatSessions];
+      }
+      return {
+        ...prev,
+        chatSessions: nextSessions,
+        activeChatSessionId: targetSessionId,
+        chatHistory: updatedMessages,
+      };
+    });
 
     if (!overrideText) setInputText('');
     setPendingImage(null);
@@ -233,7 +349,7 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
             state.settings.fallbackModel3,
           ],
           contextSummary: buildAIContextSummary(state),
-          history: state.chatHistory.slice(-6).map((m) => ({
+          history: priorHistory.slice(-6).map((m) => ({
             role: m.role,
             text: m.text,
           })),
@@ -251,19 +367,33 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
         throw new Error(data.error || 'এআই উত্তর পাওয়া যায়নি।');
       }
 
+      const aiTimestamp = new Date().toISOString();
       const aiMsg: ChatMessage = {
         id: generateId('msg'),
         role: 'assistant',
         text: data.text,
         modelUsed: data.modelUsed,
         fallbackCount: Array.isArray(data.attemptedModels) ? data.attemptedModels.length : 0,
-        timestamp: new Date().toISOString(),
+        timestamp: aiTimestamp,
       };
 
-      onUpdateState((prev) => ({
-        ...prev,
-        chatHistory: [...prev.chatHistory, aiMsg],
-      }));
+      onUpdateState((prev) => {
+        const nextSessions = prev.chatSessions.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                messages: [...s.messages, aiMsg],
+                updatedAt: aiTimestamp,
+              }
+            : s
+        );
+        const updatedActive = nextSessions.find((s) => s.id === prev.activeChatSessionId);
+        return {
+          ...prev,
+          chatSessions: nextSessions,
+          chatHistory: updatedActive ? updatedActive.messages : prev.chatHistory,
+        };
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'সংযোগ ব্যর্থ হয়েছে।';
       setErrorBanner(msg);
@@ -272,38 +402,123 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
     }
   };
 
-  const clearChat = () => {
-    onUpdateState((prev) => ({
-      ...prev,
-      chatHistory: [],
-    }));
-  };
-
   return (
-    <div className="flex flex-col h-[calc(100dvh-148px)] lg:h-[calc(100dvh-110px)] rounded-2xl bg-white border border-slate-200 overflow-hidden">
-      {/* Chat Header */}
-      <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/70">
-        <div className="min-w-0">
-          <h2 className="text-sm font-bold text-slate-900 truncate">কৃষি মেন্টর AI</h2>
-          <p className="text-xs text-slate-500 truncate">
-            ফসল রোগ নির্ণয় ও আপনার নগদ/গেরস্ত হিসাব সহকারী · {state.settings.primaryModel}
+    <div className="flex flex-col h-[calc(100dvh-148px)] lg:h-[calc(100dvh-110px)] rounded-2xl bg-white border border-slate-200 overflow-hidden relative">
+      {/* Chat Header with History + New Chat */}
+      <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/80">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-bold text-slate-900 truncate">
+            {activeSession ? activeSession.title : 'কৃষি মেন্টর AI'}
+          </h2>
+          <p className="text-[11px] text-slate-500 truncate">
+            {activeSession
+              ? `${toBnDigits(activeMessages.length)} টি বার্তা · ${state.settings.primaryModel}`
+              : `ফসল রোগ নির্ণয় ও হিসাব সহকারী · ${state.settings.primaryModel}`}
           </p>
         </div>
-        {state.chatHistory.length > 0 && (
+
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={clearChat}
-            className="min-h-[40px] inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/70 shrink-0"
+            onClick={() => setShowHistoryPanel((v) => !v)}
+            className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              showHistoryPanel
+                ? 'bg-slate-900 text-white'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>মুছুন</span>
+            <History className="w-3.5 h-3.5" />
+            <span>হিস্ট্রি ({toBnDigits(sortedSessions.length)})</span>
           </button>
-        )}
+
+          <button
+            type="button"
+            onClick={startNewChat}
+            className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-emerald-700 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <span>নতুন চ্যাট</span>
+          </button>
+        </div>
       </div>
+
+      {/* Collapsible Saved Chat History Panel */}
+      {showHistoryPanel && (
+        <div className="border-b border-slate-200 bg-slate-50 max-h-64 overflow-y-auto p-3 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-700">সংরক্ষিত চ্যাট হিস্ট্রি</p>
+            <button
+              type="button"
+              onClick={() => setShowHistoryPanel(false)}
+              className="text-xs text-slate-500 hover:text-slate-800 px-2 py-1"
+            >
+              বন্ধ করুন
+            </button>
+          </div>
+
+          {sortedSessions.length === 0 ? (
+            <p className="text-xs text-slate-500 py-3 text-center">
+              এখনো কোনো চ্যাট সেভ হয়নি। প্রশ্ন করলে স্বয়ংক্রিয়ভাবে হিস্ট্রিতে সেভ হবে।
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {sortedSessions.map((session) => {
+                const isActive = session.id === activeSession?.id;
+                const dateLabel = session.updatedAt.slice(0, 10);
+                return (
+                  <div
+                    key={session.id}
+                    className={`rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                      isActive
+                        ? 'bg-emerald-50 border-emerald-300'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openChatSession(session.id)}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {session.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums truncate">
+                        {formatBnDate(dateLabel)} · {formatBnTime(session.updatedAt)} ·{' '}
+                        {toBnDigits(session.messages.length)} টি বার্তা
+                      </p>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => branchChatFromSession(session)}
+                        title="এই চ্যাট থেকে নতুন চ্যাট তৈরি করুন"
+                        aria-label="এই চ্যাট থেকে নতুন চ্যাট তৈরি করুন"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50"
+                      >
+                        <CopyPlus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteChatSession(session.id)}
+                        title="এই চ্যাট মুছুন"
+                        aria-label="এই চ্যাট মুছুন"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Chat Messages Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {state.chatHistory.length === 0 ? (
+        {activeMessages.length === 0 ? (
           <div className="py-4 space-y-4">
             <div className="rounded-2xl bg-emerald-50 border border-emerald-200/70 p-4 space-y-2">
               <p className="text-sm font-bold text-emerald-900">
@@ -332,7 +547,7 @@ export const AiTab: React.FC<AiTabProps> = ({state, isOnline, onUpdateState}) =>
             </div>
           </div>
         ) : (
-          state.chatHistory.map((msg) => (
+          activeMessages.map((msg) => (
             <div
               key={msg.id}
               className={`flex flex-col ${

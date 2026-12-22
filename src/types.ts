@@ -22,6 +22,17 @@ export interface Grihostho {
   createdAt: string;
 }
 
+export interface GrihosthoBooking {
+  id: string;
+  grihosthoId: string;
+  date: string; // YYYY-MM-DD
+  workersNeeded: number;
+  workType?: string;
+  note?: string;
+  status?: 'scheduled' | 'done';
+  createdAt: string;
+}
+
 export interface WorkLogEntry {
   workerId: string;
   workerNameSnapshot: string;
@@ -88,6 +99,14 @@ export interface ChatMessage {
   timestamp: string;
 }
 
+export interface ChatSession {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   primaryModel: string;
   fallbackModel2: string;
@@ -104,6 +123,9 @@ export interface AppState {
   workerPayments: WorkerPayment[];
   grihosthoPayments: GrihosthoPayment[];
   expenses: Expense[];
+  bookings: GrihosthoBooking[];
   chatHistory: ChatMessage[];
+  chatSessions: ChatSession[];
+  activeChatSessionId: string;
   settings: AppSettings;
 }

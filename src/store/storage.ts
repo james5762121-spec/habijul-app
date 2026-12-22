@@ -1,5 +1,5 @@
-import {AppSettings, AppState, Grihostho, Worker, WorkLog} from '../types';
-import {getTodayISO} from '../utils/format';
+import {AppSettings, AppState, ChatMessage, ChatSession, Grihostho, Worker, WorkLog} from '../types';
+import {getBnWeekday, getTodayISO} from '../utils/format';
 
 export const STORAGE_KEY = 'habijul_mentor_v1';
 
@@ -20,6 +20,81 @@ export const DEFAULT_SETTINGS: AppSettings = {
   personalWorkerId: '',
 };
 
+export function createChatTitleFromMessages(messages: ChatMessage[]): string {
+  const firstUser = messages.find((m) => m.role === 'user' && m.text.trim());
+  if (!firstUser) return 'নতুন চ্যাট';
+  const cleaned = firstUser.text.replace(/\s+/g, ' ').trim();
+  return cleaned.length > 36 ? `${cleaned.slice(0, 36)}…` : cleaned;
+}
+
+function normalizeChatSessions(
+  rawSessions: unknown,
+  legacyHistory: unknown,
+  rawActiveId: unknown
+): {chatSessions: ChatSession[]; activeChatSessionId: string; chatHistory: ChatMessage[]} {
+  const validMessages = (arr: unknown): ChatMessage[] =>
+    Array.isArray(arr)
+      ? (arr.filter(
+          (m) =>
+            m &&
+            typeof m === 'object' &&
+            typeof (m as Record<string, unknown>).text === 'string'
+        ) as ChatMessage[])
+      : [];
+
+  let sessions: ChatSession[] = Array.isArray(rawSessions)
+    ? rawSessions
+        .filter((s) => s && typeof s === 'object')
+        .map((s) => {
+          const obj = s as Partial<ChatSession>;
+          const msgs = validMessages(obj.messages);
+          const nowIso = new Date().toISOString();
+          return {
+            id:
+              typeof obj.id === 'string' && obj.id
+                ? obj.id
+                : `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            title:
+              typeof obj.title === 'string' && obj.title.trim()
+                ? obj.title.trim()
+                : createChatTitleFromMessages(msgs),
+            messages: msgs,
+            createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : nowIso,
+            updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : nowIso,
+          };
+        })
+    : [];
+
+  const legacyMsgs = validMessages(legacyHistory);
+  if (sessions.length === 0 && legacyMsgs.length > 0) {
+    const firstTs = legacyMsgs[0]?.timestamp ?? new Date().toISOString();
+    const lastTs = legacyMsgs[legacyMsgs.length - 1]?.timestamp ?? firstTs;
+    sessions = [
+      {
+        id: 'chat_migrated_1',
+        title: createChatTitleFromMessages(legacyMsgs),
+        messages: legacyMsgs,
+        createdAt: firstTs,
+        updatedAt: lastTs,
+      },
+    ];
+  }
+
+  let activeId = typeof rawActiveId === 'string' ? rawActiveId : '';
+  if (activeId && !sessions.some((s) => s.id === activeId)) {
+    activeId = sessions[0]?.id ?? '';
+  } else if (!activeId && sessions.length > 0) {
+    activeId = sessions[0].id;
+  }
+
+  const activeSession = sessions.find((s) => s.id === activeId);
+  return {
+    chatSessions: sessions,
+    activeChatSessionId: activeId,
+    chatHistory: activeSession ? activeSession.messages : legacyMsgs,
+  };
+}
+
 export function createInitialState(): AppState {
   return {
     version: 2,
@@ -29,7 +104,10 @@ export function createInitialState(): AppState {
     workerPayments: [],
     grihosthoPayments: [],
     expenses: [],
+    bookings: [],
     chatHistory: [],
+    chatSessions: [],
+    activeChatSessionId: '',
     settings: {...DEFAULT_SETTINGS},
   };
 }
@@ -40,6 +118,11 @@ export function loadAppState(): AppState {
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw) as Partial<AppState>;
     if (!parsed || typeof parsed !== 'object') return createInitialState();
+    const chatData = normalizeChatSessions(
+      parsed.chatSessions,
+      parsed.chatHistory,
+      parsed.activeChatSessionId
+    );
     return {
       version: 2,
       workers: Array.isArray(parsed.workers) ? parsed.workers : [],
@@ -48,7 +131,8 @@ export function loadAppState(): AppState {
       workerPayments: Array.isArray(parsed.workerPayments) ? parsed.workerPayments : [],
       grihosthoPayments: Array.isArray(parsed.grihosthoPayments) ? parsed.grihosthoPayments : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-      chatHistory: Array.isArray(parsed.chatHistory) ? parsed.chatHistory : [],
+      bookings: Array.isArray(parsed.bookings) ? parsed.bookings : [],
+      ...chatData,
       settings: {
         ...DEFAULT_SETTINGS,
         ...(parsed.settings ?? {}),
@@ -69,6 +153,13 @@ export function saveAppState(state: AppState): void {
         chatHistory: state.chatHistory.slice(-20).map((msg) => ({
           ...msg,
           imagePreview: undefined,
+        })),
+        chatSessions: state.chatSessions.slice(0, 30).map((session) => ({
+          ...session,
+          messages: session.messages.slice(-30).map((msg) => ({
+            ...msg,
+            imagePreview: undefined,
+          })),
         })),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
@@ -378,6 +469,18 @@ export function buildAIContextSummary(state: AppState) {
       amountBDT: e.amount,
       note: e.note || '',
     })),
+    upcomingBookings: state.bookings
+      .filter((b) => b.status !== 'done')
+      .slice(0, 15)
+      .map((b) => ({
+        date: b.date,
+        weekdayBn: getBnWeekday(b.date),
+        grihosthoName:
+          state.grihosthos.find((g) => g.id === b.grihosthoId)?.name ?? 'অজানা গেরস্ত',
+        workersNeeded: b.workersNeeded,
+        workType: b.workType || '',
+        note: b.note || '',
+      })),
     ...(summary.personalWorkerSummary
       ? {
           personalProfileSelected: true,
@@ -393,34 +496,208 @@ export function buildAIContextSummary(state: AppState) {
   };
 }
 
-export function validateBackupPayload(raw: unknown): AppState | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const requiredArrays = [
+function stripTrailingCommas(input: string): string {
+  return input.replace(/,\s*([}\]])/g, '$1');
+}
+
+function extractObjectsFromSection(text: string, keyName: string): unknown[] {
+  const keyPattern = new RegExp(`"${keyName}"\\s*:\\s*\\[`);
+  const match = keyPattern.exec(text);
+  if (!match) return [];
+
+  const startIdx = match.index + match[0].length;
+  const items: unknown[] = [];
+  let i = startIdx;
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  let objStart = -1;
+
+  while (i < text.length) {
+    const ch = text[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && objStart !== -1) {
+          const chunk = text.slice(objStart, i + 1);
+          try {
+            items.push(JSON.parse(stripTrailingCommas(chunk)));
+          } catch {
+            // Skip only the single corrupted object
+          }
+          objStart = -1;
+        }
+      }
+    } else if (ch === ']' && depth === 0) {
+      break;
+    }
+    i += 1;
+  }
+
+  return items;
+}
+
+export function parseBackupText(rawText: string): unknown {
+  const cleaned = rawText
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u0000\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+
+  if (!cleaned) {
+    throw new Error('EMPTY_FILE');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripTrailingCommas(cleaned));
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const sliced = stripTrailingCommas(cleaned.slice(firstBrace, lastBrace + 1));
+      parsed = JSON.parse(sliced);
+    } else {
+      throw new Error('INVALID_JSON');
+    }
+  }
+
+  if (typeof parsed === 'string') {
+    parsed = JSON.parse(stripTrailingCommas(parsed.trim()));
+  }
+
+  return parsed;
+}
+
+export interface RecoveredBackupResult {
+  state: AppState;
+  recoveredPartially: boolean;
+  warnings: string[];
+}
+
+export function recoverBackupFromText(rawText: string): RecoveredBackupResult | null {
+  const cleaned = rawText
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u0000\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+
+  if (!cleaned) return null;
+
+  // Attempt 1: Normal / forgiving JSON parse
+  try {
+    const parsed = parseBackupText(cleaned);
+    const validated = validateBackupPayload(parsed);
+    if (validated) {
+      return {
+        state: validated,
+        recoveredPartially: false,
+        warnings: [],
+      };
+    }
+  } catch {
+    // Continue to partial object recovery below
+  }
+
+  // Attempt 2: Recover every valid record from partially broken/truncated JSON text
+  const recoverableKeys = [
     'workers',
     'grihosthos',
     'workLogs',
+    'workerPayments',
     'grihosthoPayments',
     'expenses',
-  ];
-  for (const key of requiredArrays) {
-    if (!Array.isArray(obj[key])) return null;
+    'bookings',
+    'chatSessions',
+    'chatHistory',
+  ] as const;
+
+  const partialObj: Record<string, unknown> = {};
+  let totalRecovered = 0;
+
+  for (const key of recoverableKeys) {
+    const items = extractObjectsFromSection(cleaned, key);
+    if (items.length > 0) {
+      partialObj[key] = items;
+      totalRecovered += items.length;
+    }
   }
+
+  if (totalRecovered > 0) {
+    const recoveredState = validateBackupPayload(partialObj);
+    if (recoveredState) {
+      return {
+        state: recoveredState,
+        recoveredPartially: true,
+        warnings: ['ফাইলের ভাঙা অংশ বাদ দিয়ে সঠিক রেকর্ডগুলো সরাসরি নেওয়া হয়েছে।'],
+      };
+    }
+  }
+
+  return null;
+}
+
+export function validateBackupPayload(raw: unknown): AppState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  let obj = raw as Record<string, unknown>;
+  // Unwrap common backup wrappers such as { data: {...} } or { backup: {...} }
+  if (
+    !Array.isArray(obj.workers) &&
+    !Array.isArray(obj.grihosthos) &&
+    !Array.isArray(obj.workLogs) &&
+    !Array.isArray(obj.expenses) &&
+    !Array.isArray(obj.bookings) &&
+    !Array.isArray(obj.chatSessions) &&
+    !Array.isArray(obj.chatHistory)
+  ) {
+    const candidate = obj.data ?? obj.backup ?? obj.state;
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      obj = candidate as Record<string, unknown>;
+    }
+  }
+
+  const safeArray = <T,>(value: unknown): T[] =>
+    Array.isArray(value)
+      ? (value.filter((item) => item && typeof item === 'object') as T[])
+      : [];
+
   const settingsObj =
-    obj.settings && typeof obj.settings === 'object'
+    obj.settings && typeof obj.settings === 'object' && !Array.isArray(obj.settings)
       ? (obj.settings as Partial<AppSettings>)
       : {};
+
+  const chatData = normalizeChatSessions(
+    obj.chatSessions,
+    obj.chatHistory,
+    obj.activeChatSessionId
+  );
+
   return {
     version: 2,
-    workers: obj.workers as AppState['workers'],
-    grihosthos: obj.grihosthos as AppState['grihosthos'],
-    workLogs: obj.workLogs as AppState['workLogs'],
-    workerPayments: Array.isArray(obj.workerPayments)
-      ? (obj.workerPayments as AppState['workerPayments'])
-      : [],
-    grihosthoPayments: obj.grihosthoPayments as AppState['grihosthoPayments'],
-    expenses: obj.expenses as AppState['expenses'],
-    chatHistory: Array.isArray(obj.chatHistory) ? (obj.chatHistory as AppState['chatHistory']) : [],
+    workers: safeArray<AppState['workers'][number]>(obj.workers),
+    grihosthos: safeArray<AppState['grihosthos'][number]>(obj.grihosthos),
+    workLogs: safeArray<AppState['workLogs'][number]>(obj.workLogs),
+    workerPayments: safeArray<AppState['workerPayments'][number]>(obj.workerPayments),
+    grihosthoPayments: safeArray<AppState['grihosthoPayments'][number]>(obj.grihosthoPayments),
+    expenses: safeArray<AppState['expenses'][number]>(obj.expenses),
+    bookings: safeArray<AppState['bookings'][number]>(obj.bookings),
+    ...chatData,
     settings: {
       ...DEFAULT_SETTINGS,
       ...settingsObj,
